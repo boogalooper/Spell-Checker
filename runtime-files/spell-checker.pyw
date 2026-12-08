@@ -5,20 +5,7 @@ import re
 import threading
 import time
 import sys
-import subprocess
 from collections import OrderedDict
-
-def ensure_package(package_name, import_name=None):
-    if import_name is None:
-        import_name = package_name
-    try:
-        __import__(import_name)
-    except ImportError:
-        print(f"[SETUP] Installing {package_name}...")
-        subprocess.check_call([sys.executable, "-m", "pip", "install", package_name])
-
-ensure_package("requests")
-ensure_package("pymorphy3")
 
 import requests
 import pymorphy3
@@ -108,7 +95,6 @@ def load_exceptions_base():
 
     paths = [
         os.path.join(base_dir, "exceptions_base.txt"),
-        os.path.join(base_dir, "lib", "exceptions_base.txt"),
     ]
 
     EXCEPTIONS_BASE_STATIC = set()
@@ -120,7 +106,7 @@ def load_exceptions_base():
                 print(f"[INFO] Exceptions loaded: {len(EXCEPTIONS_BASE_STATIC)} from {path}")
             return
 
-    print("[INFO] exceptions_base.txt not found, continuing with empty set")
+    raise FileNotFoundError("exceptions_base.txt is missing. Run install_runtime.bat.")
 
 
 def build_exceptions_for_request(user_dictionary_path: str = "") -> set:
@@ -589,7 +575,10 @@ def start_server():
     print(f"[START] Сервер {API_HOST}:{API_PORT_LISTEN}")
 
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind((API_HOST, API_PORT_LISTEN))
     server.listen(20)
 
@@ -608,5 +597,18 @@ def start_server():
 
 
 if __name__ == "__main__":
-    load_exceptions_base()
-    start_server()
+    if "--self-test" in sys.argv:
+        load_exceptions_base()
+        assert EXCEPTIONS_BASE_STATIC, "Base dictionary is empty"
+        assert MORPH.parse("проверка")
+        print(f"OK - base dictionary: {len(EXCEPTIONS_BASE_STATIC)} words")
+    else:
+        if os.path.isdir(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "install.lock")):
+            raise SystemExit(1)
+        try:
+            load_exceptions_base()
+            start_server()
+        except Exception as exc:
+            # Report startup errors without logging the document text.
+            send_data_to_jsx({"type": "error", "message": str(exc)})
+            raise

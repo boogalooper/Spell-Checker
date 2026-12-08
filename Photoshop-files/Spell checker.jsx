@@ -8,7 +8,7 @@
 </javascriptresource>
 // END__HARVEST_EXCEPTION_ZSTRING
 */
-const ver = 0.13,
+const ver = 0.14,
     UUID = 'c2007b83-5e0f-4d8f-8862-77b28358de34',
     API_HOST = '127.0.0.1',
     API_PORT_SEND = 6410,
@@ -305,21 +305,15 @@ function AM(target, order) {
 }
 function pyApi(apiHost, portSend, portListen, apiFile) {
     this.init = function () {
+        var f = findPythonModule(apiFile);
+        checkRuntime(f);
         var result = sendMessage({ type: 'handshake', message: '' }, PING_DELAY, true, true);
         if (!result) {
-            var f = findPythonModule(apiFile);
-            if (!f || !f.exists) {
-                throw new Error(toLocaleString(str.errModule));
-            }
-            jazzyStartPython(f);
-            result = sendMessage({}, INIT_DELAY, false, true, str.starting);
-            if (!result) {
-                throw new Error(toLocaleString(str.errConnection));
-            }
-            if (result.type == 'error') {
-                throw new Error(result.message);
-            }
+            result = sendMessage({}, INIT_DELAY, false, true, str.starting, function () { jazzyStartPython(f); });
         }
+        if (!result) throw new Error(toLocaleString(str.errConnection));
+        if (result.type == 'error') throw new Error(result.message);
+        if (result.type != 'answer' || result.message != 'success') throw new Error(toLocaleString(str.errConnection));
         return true;
     };
     this.sendPayload = function (type, payload) {
@@ -333,21 +327,10 @@ function pyApi(apiHost, portSend, portListen, apiFile) {
         return null;
     };
     function findPythonModule(apiFile) {
-        var scriptFolder = new File($.fileName).parent,
-            candidates = [
-                new File(scriptFolder.fsName + '/' + apiFile + '.py'),
-                new File(scriptFolder.fsName + '/' + apiFile + '.pyw'),
-                new File(scriptFolder.fsName + '/lib/' + apiFile + '.py'),
-                new File(scriptFolder.fsName + '/lib/' + apiFile + '.pyw')
-            ];
-        for (var i = 0; i < candidates.length; i++) {
-            if (candidates[i].exists) {
-                return candidates[i];
-            }
-        }
-        return null;
+        var root = runtimeFolder();
+        return root ? new File(root.fsName + '/' + apiFile + '.pyw') : null;
     }
-    function sendMessage(o, delay, sendData, getData, title) {
+    function sendMessage(o, delay, sendData, getData, title, onReady) {
         delay = delay ? delay : INIT_DELAY;
         var listener = null,
             progressWindow = null,
@@ -369,6 +352,15 @@ function pyApi(apiHost, portSend, portListen, apiFile) {
             }
             t1 = (new Date()).getTime();
             t3 = t1;
+        }
+        if (onReady) {
+            try {
+                onReady();
+            } catch (e) {
+                if (listener) listener.close();
+                if (progressWindow) progressWindow.close();
+                throw e;
+            }
         }
         if (sendData) {
             var sender = new Socket();
@@ -516,7 +508,7 @@ function addWordToUserDictionary(word) {
 }
 function Locale() {
     this.errTitle = { ru: 'Ошибка', en: 'Error' };
-    this.errModule = { ru: 'Модуль ' + API_FILE + ' не найден! Убедитесь, что он находится в той же папке, что и скрипт, или в папке lib.', en: 'Module ' + API_FILE + ' was not found. Make sure it is in the same folder as the script or in the lib folder.' };
+    this.errModule = { ru: 'Модуль ' + API_FILE + ' не найден! Запустите install_runtime.bat.', en: 'Module ' + API_FILE + ' was not found. Run install_runtime.bat.' };
     this.errConnection = { ru: 'Невозможно установить соединение c ' + API_FILE, en: 'Unable to establish a connection with ' + API_FILE };
     this.starting = { ru: 'Запуск модуля Python...', en: 'Starting Python module...' };
     this.noAnswer = { ru: 'Модуль проверки орфографии недоступен!', en: 'The spell checker is unavailable!' };
@@ -911,22 +903,24 @@ function dialog(UUID) {
     }
 }
 
-// Shared launcher is created by install_runtime.bat inside SharedRuntime.
-function jazzyStartPython(moduleFile) {
-    if ($.os.toLowerCase().indexOf('windows') < 0) return moduleFile.execute();
+// The private launcher is created by install_runtime.bat inside venv.
+function runtimeFolder() {
     var local = $.getenv('LOCALAPPDATA');
-    if (!local) return moduleFile.execute();
-    var root = local + '/JazzyScripts/SharedRuntime';
-    if (!new Folder(root + '/venv').exists) return moduleFile.execute();
-    var python = new File(root + '/venv/Scripts/pythonw.exe');
-    var launcher = new File(root + '/launcher.vbs');
-    if (!python.exists || !launcher.exists)
-        throw new Error('Shared Python is incomplete. Run install_runtime.bat.');
-    var previous = $.getenv('JAZZYSCRIPTS_SERVER');
-    try {
-        $.setenv('JAZZYSCRIPTS_SERVER', moduleFile.fsName);
-        return launcher.execute();
-    } finally {
-        $.setenv('JAZZYSCRIPTS_SERVER', previous || '');
+    return local ? new Folder(local + '/JazzyScripts/SpellCheckerRuntime/venv') : null;
+}
+function checkRuntime(moduleFile) {
+    var root = runtimeFolder();
+    if (!root || !moduleFile || !moduleFile.exists ||
+        !new File(root.fsName + '/Scripts/pythonw.exe').exists ||
+        !new File(root.fsName + '/launcher.vbs').exists ||
+        !new File(root.fsName + '/exceptions_base.txt').exists ||
+        !new File(root.fsName + '/runtime_version.txt').exists ||
+        new Folder(root.parent.fsName + '/install.lock').exists) {
+        throw new Error(toLocaleString(str.errModule));
     }
+}
+function jazzyStartPython(moduleFile) {
+    checkRuntime(moduleFile);
+    var launcher = new File(runtimeFolder().fsName + '/launcher.vbs');
+    if (!launcher.execute()) throw new Error(toLocaleString(str.errConnection));
 }

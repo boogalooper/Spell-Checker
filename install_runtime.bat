@@ -2,15 +2,18 @@
 setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0"
 
-set "INSTALLER_VERSION=4"
-set "RUNTIME=%LOCALAPPDATA%\JazzyScripts\SharedRuntime"
-set "UV_DIR=%RUNTIME%\uv"
-set "UV_STAGE=%RUNTIME%\uv.new"
-set "UV=%UV_DIR%\uv.exe"
-set "PYTHON_DIR=%RUNTIME%\python"
+set "INSTALLER_VERSION=5"
+set "SCRIPT_VERSION=0.14"
+set "RUNTIME=%LOCALAPPDATA%\JazzyScripts\SpellCheckerRuntime"
 set "VENV=%RUNTIME%\venv"
-set "CACHE=%RUNTIME%\cache"
+set "UV_DIR=%VENV%\uv"
+set "UV_STAGE=%VENV%\uv.new"
+set "UV=%UV_DIR%\uv.exe"
+set "PYTHON_DIR=%VENV%\python"
+set "CACHE=%VENV%\cache"
 set "PY=%VENV%\Scripts\python.exe"
+set "PAYLOAD=%~dp0runtime-files"
+if not exist "%PAYLOAD%\spell-checker.pyw" set "PAYLOAD=%~dp0"
 
 set "PY_VERSION=3.11.16"
 set "UV_VERSION=0.12.19"
@@ -21,10 +24,10 @@ set "UV_SHA256=6dbb02d79e419522f1c500f0adb1cddcff0cda7d59b0d66ea7f5e3b4a1b2f5f0"
 set "UV_URL=https://releases.astral.sh/github/uv/releases/download/%UV_VERSION%/uv-x86_64-pc-windows-msvc.zip"
 set "UV_URL2=https://github.com/astral-sh/uv/releases/download/%UV_VERSION%/uv-x86_64-pc-windows-msvc.zip"
 
-set "DOWNLOAD_DIR=%RUNTIME%\downloads"
+set "DOWNLOAD_DIR=%VENV%\tmp\install"
 set "UV_ZIP_TMP=%DOWNLOAD_DIR%\uv-x86_64-pc-windows-msvc.zip"
-set "LAUNCHER_TMP=%RUNTIME%\launcher.vbs.new"
-set "VERSION_TMP=%RUNTIME%\runtime_version.txt.new"
+set "LAUNCHER_TMP=%VENV%\launcher.vbs.new"
+set "VERSION_TMP=%VENV%\runtime_version.txt.new"
 
 set "CURL=%SystemRoot%\System32\curl.exe"
 if not exist "%CURL%" set "CURL=curl.exe"
@@ -40,9 +43,9 @@ set "UV_NO_MODIFY_PATH=1"
 set "UV_PYTHON_INSTALL_BIN=0"
 
 echo ==============================================
-echo JazzyScripts - shared Python runtime
+echo Spell checker - private Python runtime
 echo Installer revision: %INSTALLER_VERSION%
-echo Runtime: %RUNTIME%
+echo Runtime: %VENV%
 echo CPython: %PY_VERSION% x64 via uv
 echo ==============================================
 echo.
@@ -51,6 +54,7 @@ set "PYTHONHOME="
 set "PYTHONPATH="
 set "LOCK=%RUNTIME%\install.lock"
 set "LOCK_HELD=0"
+set "RUNTIME_TOUCHED=0"
 
 call :preflight
 if errorlevel 1 goto :failed
@@ -74,8 +78,29 @@ if errorlevel 1 (
     goto :failed
 )
 set "LOCK_HELD=1"
+call :check_server_not_running
+if errorlevel 1 goto :failed
+if not exist "%PAYLOAD%\spell-checker.pyw" (
+    echo [ERROR] Runtime payload spell-checker.pyw is missing.
+    goto :failed
+)
+if not exist "%PAYLOAD%\install_runtime_files.py" (
+    echo [ERROR] Runtime installer helper is missing.
+    goto :failed
+)
+if not exist "%PAYLOAD%\exceptions_base.txt" (
+    echo [ERROR] Base dictionary is missing.
+    goto :failed
+)
+set "RUNTIME_TOUCHED=1"
+if not exist "%VENV%" mkdir "%VENV%" >nul 2>&1
 if not exist "%PYTHON_DIR%" mkdir "%PYTHON_DIR%" >nul 2>&1
 if not exist "%DOWNLOAD_DIR%" mkdir "%DOWNLOAD_DIR%" >nul 2>&1
+if not exist "%DOWNLOAD_DIR%" goto :failed
+set "TEMP=%DOWNLOAD_DIR%"
+set "TMP=%DOWNLOAD_DIR%"
+if exist "%VENV%\runtime_version.txt" del /q "%VENV%\runtime_version.txt" >nul 2>&1
+if exist "%VENV%\runtime_version.txt" goto :failed
 
 call :ensure_uv
 if errorlevel 1 goto :failed
@@ -83,13 +108,18 @@ call :ensure_python
 if errorlevel 1 goto :failed
 call :ensure_packages
 if errorlevel 1 goto :failed
+"%PY%" "%PAYLOAD%\install_runtime_files.py" "%PAYLOAD%" "%VENV%" "%~f0"
+if errorlevel 1 goto :failed
 call :create_launcher
 if errorlevel 1 goto :failed
 call :self_test
 if errorlevel 1 goto :failed
 
-> "%VERSION_TMP%" echo %INSTALLER_VERSION%
-move /y "%VERSION_TMP%" "%RUNTIME%\runtime_version.txt" >nul 2>&1
+"%PY%" "%VENV%\spell-checker.pyw" --self-test
+if errorlevel 1 goto :failed
+
+> "%VERSION_TMP%" echo %SCRIPT_VERSION%
+move /y "%VERSION_TMP%" "%VENV%\runtime_version.txt" >nul 2>&1
 if errorlevel 1 goto :failed
 call :cleanup
 
@@ -97,10 +127,10 @@ echo.
 echo ==============================================
 echo Installation complete.
 echo ==============================================
-echo Runtime: %RUNTIME%
+echo Runtime: %VENV%
 echo.
-echo Shared runtime is ready. Install the Photoshop files from each script package.
-echo Runtime for img2img helper, Remote API img2img helper and Spell checker.
+echo Copy only "Photoshop-files\Spell checker.jsx" into the Photoshop Scripts folder.
+echo This runtime is used only by Spell checker.
 echo.
 pause
 exit /b 0
@@ -185,67 +215,68 @@ if not exist "%UV%" (
 exit /b 0
 
 :ensure_python
-set "RECREATE_VENV=0"
 if exist "%PY%" (
-    "%PY%" -c "import sys,struct; raise SystemExit(0 if sys.version_info[:3]==(3,11,16) and struct.calcsize('P')==8 else 1)"
-    if errorlevel 1 set "RECREATE_VENV=1"
-)
-if "%RECREATE_VENV%"=="1" (
-    echo [ERROR] Existing venv is incompatible. Stop shared Python servers,
-    echo rename SharedRuntime\venv, then run this installer again.
-    exit /b 1
-)
-if not exist "%PY%" if exist "%VENV%" (
-    echo [ERROR] An incomplete venv exists. Rename SharedRuntime\venv and retry.
-    exit /b 1
-)
-
-if not exist "%PY%" (
-    echo.
-    echo Installing private CPython %PY_VERSION%...
-    "%UV%" python install %PY_VERSION% --managed-python --no-bin
-    if errorlevel 1 (
-        echo [ERROR] uv could not install CPython %PY_VERSION%.
-        exit /b 1
-    )
-
-    echo.
-    echo Creating isolated virtual environment...
-    "%UV%" venv "%VENV%" --python %PY_VERSION% --managed-python
-    if errorlevel 1 (
-        echo [ERROR] Failed to create the private virtual environment.
-        exit /b 1
+    "%PY%" -c "import sys,struct,os; p=os.path.normcase(os.path.realpath(sys.base_prefix)); root=os.path.normcase(os.path.realpath(sys.argv[1])); ok=(sys.version_info[:3]==(3,11,16) and struct.calcsize('P')==8 and os.path.commonpath([p,root])==root); raise SystemExit(0 if ok else 1)" "%VENV%"
+    if not errorlevel 1 if exist "%VENV%\Scripts\pythonw.exe" (
+        echo Existing private Python and venv OK.
+        exit /b 0
     )
 )
+echo.
+echo Ensuring private CPython %PY_VERSION% inside venv...
+"%UV%" python install %PY_VERSION% --managed-python --no-bin
+if errorlevel 1 (
+    echo [ERROR] uv could not install CPython %PY_VERSION%.
+    exit /b 1
+)
 
+rem Preserve runtime files and packages on repeated installs.
+rem The managed base Python is also inside venv; never clear this directory.
+"%UV%" venv "%VENV%" --python %PY_VERSION% --managed-python --allow-existing
+if errorlevel 1 (
+    echo [ERROR] Failed to create or refresh the private virtual environment.
+    exit /b 1
+)
 if not exist "%PY%" (
     echo [ERROR] Private Python was not created: "%PY%".
     exit /b 1
 )
-"%PY%" -c "import sys,struct; raise SystemExit(0 if sys.version_info[:3]==(3,11,16) and struct.calcsize('P')==8 else 1)"
+"%PY%" -c "import sys,struct,os; p=os.path.normcase(os.path.realpath(sys.base_prefix)); root=os.path.normcase(os.path.realpath(sys.argv[1])); ok=(sys.version_info[:3]==(3,11,16) and struct.calcsize('P')==8 and os.path.commonpath([p,root])==root); raise SystemExit(0 if ok else 1)" "%VENV%"
 if errorlevel 1 (
     echo [ERROR] Private Python validation failed.
+    exit /b 1
+)
+if not exist "%VENV%\Scripts\pythonw.exe" (
+    echo [ERROR] Private pythonw.exe was not created.
     exit /b 1
 )
 exit /b 0
 
 :check_server_not_running
-for %%P in (6380 6390 6410) do (
-    "%PY%" -c "import socket; s=socket.socket(); s.settimeout(0.25); r=s.connect_ex(('127.0.0.1',%%P)); s.close(); raise SystemExit(0 if r==0 else 1)" >nul 2>&1
-    if not errorlevel 1 (
-        echo [ERROR] TCP port %%P is in use. A script server may still be running.
-        echo Wait for the server to stop, then run this installer again.
-        exit /b 1
-    )
+rem Never terminate an unknown process on the Spell checker ports.
+if exist "%PY%" (
+    "%PY%" -c "import socket" >nul 2>&1
+    if not errorlevel 1 goto :check_server_python
 )
+rem Fresh installation or a damaged interpreter.
+powershell.exe -NoProfile -NonInteractive -Command "$busy=$false; foreach ($p in 6410,6411) { $c=New-Object Net.Sockets.TcpClient; try { if ($c.ConnectAsync('127.0.0.1',$p).Wait(300) -and $c.Connected) { $busy=$true } } catch {} finally { $c.Dispose() } }; if ($busy) { exit 1 }; exit 0"
+if errorlevel 1 goto :server_busy
 exit /b 0
+:check_server_python
+"%PY%" -c "import socket; ports=(6410,6411); sockets=[socket.socket() for p in ports]; [s.settimeout(0.3) for s in sockets]; busy=any(s.connect_ex(('127.0.0.1',p))==0 for s,p in zip(sockets,ports)); [s.close() for s in sockets]; raise SystemExit(1 if busy else 0)"
+if errorlevel 1 goto :server_busy
+exit /b 0
+:server_busy
+echo [ERROR] A Spell checker TCP port is in use, or the port check failed.
+echo Finish the running operation and wait for the server to stop before retrying.
+exit /b 1
 
 :ensure_packages
-"%PY%" -c "import importlib.metadata as m; expected={'Pillow': '11.1.0', 'requests': '2.32.3', 'websocket-client': '1.8.0', 'pymorphy3': '2.0.3'}; assert all(m.version(k)==v for k,v in expected.items()); import PIL.Image,requests,websocket,pymorphy3; assert callable(websocket.create_connection); assert pymorphy3.MorphAnalyzer().parse('test')" >nul 2>&1
+"%PY%" -c "import importlib.metadata as m; expected={'requests': '2.32.3', 'pymorphy3': '2.0.3'}; assert all(m.version(k)==v for k,v in expected.items()); import requests,pymorphy3; assert pymorphy3.MorphAnalyzer().parse('test')" >nul 2>&1
 if not errorlevel 1 (
     echo Existing Python packages OK.
     "%UV%" pip check --python "%PY%"
-    if not errorlevel 1 goto :ensure_pip
+    if not errorlevel 1 exit /b 0
     echo Existing environment has dependency problems; repairing it...
 )
 
@@ -255,9 +286,9 @@ if errorlevel 1 exit /b 1
 echo.
 echo Installing pinned binary packages into the private venv...
 if "%PIP_INSECURE%"=="1" (
-    "%UV%" pip install --python "%PY%" --upgrade --no-build "Pillow==11.1.0" "requests==2.32.3" "websocket-client==1.8.0" "pymorphy3==2.0.3" --allow-insecure-host pypi.org --allow-insecure-host files.pythonhosted.org
+    "%UV%" pip install --python "%PY%" --upgrade --no-build "requests==2.32.3" "pymorphy3==2.0.3" --allow-insecure-host pypi.org --allow-insecure-host files.pythonhosted.org
 ) else (
-    "%UV%" pip install --python "%PY%" --upgrade --no-build "Pillow==11.1.0" "requests==2.32.3" "websocket-client==1.8.0" "pymorphy3==2.0.3"
+    "%UV%" pip install --python "%PY%" --upgrade --no-build "requests==2.32.3" "pymorphy3==2.0.3"
 )
 if errorlevel 1 (
     if "%PIP_INSECURE%"=="1" (
@@ -279,34 +310,28 @@ if errorlevel 1 (
     echo [ERROR] Installed Python packages have dependency conflicts.
     exit /b 1
 )
-"%PY%" -c "import importlib.metadata as m; expected={'Pillow': '11.1.0', 'requests': '2.32.3', 'websocket-client': '1.8.0', 'pymorphy3': '2.0.3'}; assert all(m.version(k)==v for k,v in expected.items()); import PIL.Image,requests,websocket,pymorphy3; assert callable(websocket.create_connection); assert pymorphy3.MorphAnalyzer().parse('test')"
+"%PY%" -c "import importlib.metadata as m; expected={'requests': '2.32.3', 'pymorphy3': '2.0.3'}; assert all(m.version(k)==v for k,v in expected.items()); import requests,pymorphy3; assert pymorphy3.MorphAnalyzer().parse('test')"
 if errorlevel 1 (
     echo [ERROR] Python package validation failed.
     exit /b 1
 )
-:ensure_pip
-"%PY%" -m pip --version >nul 2>&1
-if not errorlevel 1 exit /b 0
-call :check_server_not_running
-if errorlevel 1 exit /b 1
-"%PY%" -m ensurepip --upgrade
-if errorlevel 1 exit /b 1
 exit /b 0
 
 :create_launcher
 echo.
-echo Creating shared runtime launcher...
+echo Creating Spell checker runtime launcher...
 > "%LAUNCHER_TMP%" echo Option Explicit
 >>"%LAUNCHER_TMP%" echo Dim sh, fso, root, py, server, cmd
 >>"%LAUNCHER_TMP%" echo Set sh = CreateObject^("WScript.Shell"^)
 >>"%LAUNCHER_TMP%" echo Set fso = CreateObject^("Scripting.FileSystemObject"^)
->>"%LAUNCHER_TMP%" echo root = sh.ExpandEnvironmentStrings^("%%LOCALAPPDATA%%"^) ^& "\JazzyScripts\SharedRuntime"
->>"%LAUNCHER_TMP%" echo py = root ^& "\venv\Scripts\pythonw.exe"
->>"%LAUNCHER_TMP%" echo server = sh.Environment^("PROCESS"^)^("JAZZYSCRIPTS_SERVER"^)
->>"%LAUNCHER_TMP%" echo If Len^(server^) = 0 Then WScript.Quit 2
+>>"%LAUNCHER_TMP%" echo root = fso.GetParentFolderName^(WScript.ScriptFullName^)
+>>"%LAUNCHER_TMP%" echo py = root ^& "\Scripts\pythonw.exe"
+>>"%LAUNCHER_TMP%" echo server = root ^& "\spell-checker.pyw"
 >>"%LAUNCHER_TMP%" echo If Not fso.FileExists^(py^) Then WScript.Quit 3
 >>"%LAUNCHER_TMP%" echo If Not fso.FileExists^(server^) Then WScript.Quit 4
->>"%LAUNCHER_TMP%" echo sh.CurrentDirectory = fso.GetParentFolderName^(server^)
+>>"%LAUNCHER_TMP%" echo If fso.FolderExists^(fso.GetParentFolderName^(root^) ^& "\install.lock"^) Then WScript.Quit 6
+>>"%LAUNCHER_TMP%" echo If Not fso.FileExists^(root ^& "\runtime_version.txt"^) Then WScript.Quit 7
+>>"%LAUNCHER_TMP%" echo sh.CurrentDirectory = root
 >>"%LAUNCHER_TMP%" echo sh.Environment^("PROCESS"^)^("PYTHONUTF8"^) = "1"
 >>"%LAUNCHER_TMP%" echo sh.Environment^("PROCESS"^)^("PYTHONIOENCODING"^) = "utf-8"
 >>"%LAUNCHER_TMP%" echo sh.Environment^("PROCESS"^)^("PYTHONNOUSERSITE"^) = "1"
@@ -318,9 +343,9 @@ echo Creating shared runtime launcher...
 >>"%LAUNCHER_TMP%" echo If Err.Number ^<^> 0 Then WScript.Quit 5
 >>"%LAUNCHER_TMP%" echo WScript.Quit 0
 if not exist "%LAUNCHER_TMP%" exit /b 1
-move /y "%LAUNCHER_TMP%" "%RUNTIME%\launcher.vbs" >nul 2>&1
+move /y "%LAUNCHER_TMP%" "%VENV%\launcher.vbs" >nul 2>&1
 if errorlevel 1 (
-    echo [ERROR] Cannot create the shared launcher.
+    echo [ERROR] Cannot create the Spell checker launcher.
     exit /b 1
 )
 exit /b 0
@@ -328,7 +353,7 @@ exit /b 0
 :self_test
 echo.
 echo Running runtime self-test...
-"%PY%" -c "import sys,struct; assert sys.version_info[:3]==(3,11,16) and struct.calcsize('P')==8; import importlib.metadata as m; expected={'Pillow': '11.1.0', 'requests': '2.32.3', 'websocket-client': '1.8.0', 'pymorphy3': '2.0.3'}; assert all(m.version(k)==v for k,v in expected.items()); import PIL.Image,requests,websocket,pymorphy3; assert callable(websocket.create_connection); assert pymorphy3.MorphAnalyzer().parse('test'); print('OK - Python and all shared dependencies')"
+"%PY%" -c "import sys,struct; assert sys.version_info[:3]==(3,11,16) and struct.calcsize('P')==8; import importlib.metadata as m; expected={'requests': '2.32.3', 'pymorphy3': '2.0.3'}; assert all(m.version(k)==v for k,v in expected.items()); import requests,pymorphy3; assert pymorphy3.MorphAnalyzer().parse('test'); print('OK - Python and all Spell checker dependencies')"
 if errorlevel 1 (
     echo [ERROR] Runtime self-test failed.
     exit /b 1
@@ -390,11 +415,14 @@ endlocal & exit /b 1
 
 :cleanup
 if not "%LOCK_HELD%"=="1" exit /b 0
+if not "%RUNTIME_TOUCHED%"=="1" goto :release_lock
 if exist "%CACHE%" rmdir /s /q "%CACHE%" >nul 2>&1
 if exist "%UV_STAGE%" rmdir /s /q "%UV_STAGE%" >nul 2>&1
 if exist "%UV_ZIP_TMP%" del /f /q "%UV_ZIP_TMP%" >nul 2>&1
 if exist "%LAUNCHER_TMP%" del /f /q "%LAUNCHER_TMP%" >nul 2>&1
 if exist "%VERSION_TMP%" del /f /q "%VERSION_TMP%" >nul 2>&1
+if exist "%DOWNLOAD_DIR%" rmdir /s /q "%DOWNLOAD_DIR%" >nul 2>&1
+:release_lock
 if exist "%LOCK%" rmdir "%LOCK%" >nul 2>&1
 set "LOCK_HELD=0"
 exit /b 0
